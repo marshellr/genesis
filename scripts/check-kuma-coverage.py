@@ -21,6 +21,21 @@ def validate(rows, now, boot_epoch, maximum_age):
             raise ValueError('Comparison probe is not fresh and healthy after this boot')
 
 
+def data_directory(mount, volume=None):
+    if mount['Type'] == 'volume':
+        options = (volume or {}).get('Options') or {}
+        if not volume or volume.get('Name') != mount.get('Name') or volume.get('Driver') != 'local' or options.get('type') != 'none' or options.get('o') != 'bind' or volume.get('Mountpoint') != mount['Source']:
+            raise ValueError('Unexpected comparison volume')
+        source = Path(options['device']).resolve(strict=True)
+    elif mount['Type'] == 'bind':
+        source = Path(mount['Source']).resolve(strict=True)
+    else:
+        raise ValueError('Unexpected comparison mount type')
+    if not source.is_relative_to(Path('/projects')) or not source.is_dir():
+        raise ValueError('Unexpected comparison data directory')
+    return source
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, required=True)
@@ -36,9 +51,12 @@ def main():
         raise ValueError('Invalid comparison mapping')
     result = subprocess.run(['docker', 'inspect', container], capture_output=True, timeout=5, check=True)
     obj = json.loads(result.stdout)[0]
-    source = Path(next(m['Source'] for m in obj['Mounts'] if m['Destination'] == '/app/data')).resolve(strict=True)
-    if not source.is_relative_to(Path('/projects')):
-        raise ValueError('Unexpected comparison data directory')
+    mount = next(m for m in obj['Mounts'] if m['Destination'] == '/app/data')
+    volume = None
+    if mount['Type'] == 'volume':
+        result = subprocess.run(['docker', 'volume', 'inspect', mount['Name']], capture_output=True, timeout=5, check=True)
+        volume = json.loads(result.stdout)[0]
+    source = data_directory(mount, volume)
     with sqlite3.connect('file:' + str(source / 'kuma.db') + '?mode=ro', uri=True) as db:
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA query_only=ON')

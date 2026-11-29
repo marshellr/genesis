@@ -1,5 +1,6 @@
 import importlib.util
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -31,3 +32,21 @@ class CoverageTests(unittest.TestCase):
         for row in [self.row(10, 0), self.row(-10)]:
             with self.assertRaises(ValueError):
                 module.validate([row], self.now, self.boot, 90)
+
+    def test_named_local_bind_volume_uses_verified_backing_directory(self):
+        mount = {'Type': 'volume', 'Name': 'kuma', 'Source': '/var/lib/docker/volumes/kuma/_data'}
+        volume = {'Name': 'kuma', 'Driver': 'local', 'Mountpoint': mount['Source'],
+                  'Options': {'type': 'none', 'o': 'bind', 'device': '/projects/test/kuma'}}
+        with patch.object(Path, 'resolve', lambda path, **kwargs: path), patch.object(Path, 'is_dir', return_value=True):
+            self.assertEqual(module.data_directory(mount, volume), Path('/projects/test/kuma'))
+            for change in [{'Driver': 'other'}, {'Name': 'other'}, {'Mountpoint': '/other'},
+                           {'Options': {'type': 'none', 'o': 'bind', 'device': '/etc'}}]:
+                with self.assertRaises(ValueError):
+                    module.data_directory(mount, {**volume, **change})
+
+    def test_direct_bind_outside_projects_and_other_mount_types_fail(self):
+        with patch.object(Path, 'resolve', lambda path, **kwargs: path), patch.object(Path, 'is_dir', return_value=True):
+            self.assertEqual(module.data_directory({'Type': 'bind', 'Source': '/projects/test/kuma'}), Path('/projects/test/kuma'))
+            for mount in [{'Type': 'bind', 'Source': '/etc'}, {'Type': 'tmpfs'}]:
+                with self.assertRaises(ValueError):
+                    module.data_directory(mount)
