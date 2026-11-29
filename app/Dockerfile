@@ -1,8 +1,8 @@
-FROM php:8.3-apache-bookworm@sha256:a14446c32a3c8aeb9b4dac7fb73b03dfd8006e670d9b43ea7947e4030d3cbae6 AS build
+FROM php:8.3.37-apache-trixie@sha256:0d91a3b2c8d2c0510c8b4911ba660f145a0ea2ce1938f548cd7899e4d1cf7c2f AS build
 
 RUN docker-php-ext-install pdo_mysql
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS runtime
 
 ENV PHP_INI_DIR=/usr/local/etc/php \
     APACHE_CONFDIR=/etc/apache2 \
@@ -10,7 +10,7 @@ ENV PHP_INI_DIR=/usr/local/etc/php \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends apache2 apache2-utils ca-certificates \
-       libargon2-1 libcurl4 libonig5 libreadline8 libsqlite3-0 libssl3 libxml2 libsodium23 zlib1g \
+       libargon2-1 libcurl4t64 libonig5 libreadline8t64 libsqlite3-0 libssl3t64 libxml2 libsodium23 zlib1g \
     && rm -rf /var/lib/apt/lists/* /etc/apache2
 
 COPY --from=build /usr/local/bin/php /usr/local/bin/php

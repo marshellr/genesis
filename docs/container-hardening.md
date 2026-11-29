@@ -4,6 +4,8 @@
 
 Both PHP applications use multi-stage builds. Compilers, development packages and kernel headers stay in the build stage. The runtime contains Apache, PHP, required extensions and their linked libraries. Runtime checks verify extensions, shared-library resolution, Apache configuration, and the absence of build packages. SQLite and XML libraries remain where PHP actually requires them.
 
+PHP 8.3.37 uses the supported Debian 13 variant in both build and runtime stages, pinned to amd64 digests. This supplies the distribution's corrected SQLite and zlib packages without changing the PHP release branch. Matching runtime libraries and required extensions are checked before publication; the remaining unfixed libxml2 finding stays visible in the security report.
+
 Source files are root-owned inside the images, with directories 0755 and files 0644. PHP services have a read-only root filesystem. Dedicated temporary filesystems hold writable runtime state. Both services drop all capabilities, adding only SETUID, SETGID and NET_BIND_SERVICE for Apache startup. No-new-privileges remains enabled.
 
 ## Image identity and security gates
