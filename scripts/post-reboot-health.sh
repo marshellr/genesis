@@ -78,6 +78,8 @@ reconcile_stacks() {
   timeout 480 docker compose --env-file "$MONITORING_ENV" -f "$MONITORING_COMPOSE" up -d --no-build --remove-orphans --wait
   timeout 300 docker compose --env-file "$LOGGING_ENV" -f "$LOGGING_COMPOSE" up -d --no-build --remove-orphans --wait
   reconcile_extra_projects
+  docker exec genesis-nginx nginx -t
+  docker exec genesis-nginx nginx -s reload
 }
 
 container_ready() {

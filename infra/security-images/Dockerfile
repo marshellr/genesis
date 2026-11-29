@@ -8,7 +8,7 @@ RUN wget -q https://github.com/tianon/gosu/archive/refs/tags/1.19.tar.gz -O /tmp
 FROM mariadb:11.4@sha256:a8992b5e5404d11e03c54a31d0c1bdea3fd116d283aa6d1a627551f29045309b AS mariadb
 # Same upstream gosu source and interface; replace only the vulnerable old Go build.
 COPY --from=gosu-build /out/gosu /usr/local/bin/gosu
-RUN gosu nobody test "$(gosu nobody id -u)" != 0
+RUN timeout 20 gosu nobody id -u | grep -qx 65534
 
 FROM louislam/uptime-kuma:2.5.12-slim@sha256:f2a9bc853deb2a6f37df229649f96d62efc3cb24e38b08eee79234f76613d063 AS kuma-source
 FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS kuma-health-build
