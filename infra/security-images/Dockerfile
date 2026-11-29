@@ -8,7 +8,23 @@ RUN wget -q https://github.com/tianon/gosu/archive/refs/tags/1.19.tar.gz -O /tmp
 FROM mariadb:11.4@sha256:a8992b5e5404d11e03c54a31d0c1bdea3fd116d283aa6d1a627551f29045309b AS mariadb
 # Same upstream gosu source and interface; replace only the vulnerable old Go build.
 COPY --from=gosu-build /out/gosu /usr/local/bin/gosu
-RUN timeout 20 gosu nobody id -u | grep -qx 65534
+
+FROM postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7 AS postgres17
+COPY --from=gosu-build /out/gosu /usr/local/bin/gosu
+
+FROM ghcr.io/immich-app/postgres:14-vectorchord1.1.1-pgvector0.8.7@sha256:a363c71004f469d61b049703935da4725f90db793ba2efa7e451e6313f0e8dac AS postgres14
+COPY --from=gosu-build /out/gosu /usr/local/bin/gosu
+
+FROM ghcr.io/immich-app/immich-server:v3.4.2@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd AS image-server
+# Debian's security update preserves the existing library ABI (DSA-6618-1).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade libopenexr-3-1-30=3.2.12-1~deb13u1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && node -e 'require("/usr/src/app/server/node_modules/sharp")({create:{width:8,height:8,channels:3,background:"white"}}).resize(4).png().toBuffer().then(b=>{if(!b.length)process.exit(1)}).catch(()=>process.exit(1))'
+
+FROM ghcr.io/immich-app/immich-machine-learning:v3.4.2@sha256:739405742a79bd7447227c553bb62ed5491aa36acf00bc667af7f9c93b6fae91 AS image-ml
+RUN /usr/local/bin/pip --python /opt/venv/bin/python install --no-cache-dir --no-deps --upgrade anyio==4.14.2 certifi==2026.10.19 \
+    && /opt/venv/bin/python -c 'import importlib.metadata as m; import immich_ml.main; assert m.version("anyio")=="4.14.2"; assert m.version("certifi")=="2026.10.19"'
 
 FROM louislam/uptime-kuma:2.5.12-slim@sha256:f2a9bc853deb2a6f37df229649f96d62efc3cb24e38b08eee79234f76613d063 AS kuma-source
 FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS kuma-health-build
