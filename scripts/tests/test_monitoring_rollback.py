@@ -6,6 +6,35 @@ from pathlib import Path
 
 
 class MonitoringRollbackTests(unittest.TestCase):
+    def test_release_backup_excludes_private_state_and_rollback_preserves_it(self):
+        source = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
+        functions = source.split("trap cleanup EXIT", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            snippets = base / "live/infra/nginx/snippets"
+            (snippets / "local").mkdir(parents=True)
+            (snippets / "managed.conf").write_text("previous")
+            private = snippets / "local/credential.conf"
+            private.write_text("synthetic-private-state")
+            private.chmod(0)
+            script = functions + '''
+ROOT_DIR="$TEST_BASE/live"
+BACKUP_DIR="$TEST_BASE/backup"
+backup_item infra/nginx/snippets
+printf changed > "$ROOT_DIR/infra/nginx/snippets/managed.conf"
+restore_item infra/nginx/snippets
+'''
+            try:
+                result = subprocess.run(["bash", "-c", script], capture_output=True,
+                                        env={**os.environ, "TEST_BASE": directory})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((snippets / "managed.conf").read_text(), "previous")
+                self.assertTrue(private.is_file())
+                self.assertFalse((base / "backup/infra/nginx/snippets/local").exists())
+            finally:
+                private.chmod(0o600)
+            self.assertEqual(private.read_text(), "synthetic-private-state")
+
     def test_platform_replacement_refreshes_upstreams_after_healthy_services(self):
         source = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
         functions = source.split("trap cleanup EXIT", 1)[0]

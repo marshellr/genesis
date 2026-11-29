@@ -74,7 +74,14 @@ backup_item() {
 
   if [[ -e "$source_path" ]]; then
     mkdir -p "$(dirname "$target_path")"
-    cp -a "$source_path" "$target_path"
+    if [[ -d "$source_path" ]]; then
+      # Private operator state is preserved in place by sync and rollback.
+      # Do not read credentials there into a deploy-user release backup.
+      mkdir -p "$target_path"
+      rsync -a --exclude=/local/ "$source_path/" "$target_path/"
+    else
+      cp -a "$source_path" "$target_path"
+    fi
   fi
 }
 
