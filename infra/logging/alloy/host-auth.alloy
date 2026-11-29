@@ -17,7 +17,7 @@ loki.relabel "auth" {
 }
 
 loki.source.journal "auth" {
-  max_age = "1h"
+  max_age = "3h"
   relabel_rules = loki.relabel.auth.rules
   labels = { host = sys.env("HOST_LABEL"), job = "host_auth" }
   forward_to = [loki.process.auth.receiver]
@@ -26,15 +26,15 @@ loki.source.journal "auth" {
 loki.process "auth" {
   // Retain authentication outcomes, never entire sudo command arguments.
   stage.replace {
-    expression = "COMMAND=.*"
+    expression = "(?is)(COMMAND=.*)"
     replace = "COMMAND=[redacted]"
   }
   stage.replace {
-    expression = "(?i)(password|passwd|token|authorization|api[-_]?key)[=: ]+[^[:space:]]+"
+    expression = "(?i)((?:password|passwd|token|api[-_]?key|PVEAuthCookie|PVEAPIToken)[=: ]+[^[:space:]]+|authorization[=: ]+(?:bearer[[:space:]]+|basic[[:space:]]+)?[^[:space:]]+)"
     replace = "credential=[redacted]"
   }
   stage.static_labels {
-    values = { job = "host_auth" }
+    values = { job = "host_auth", sanitizer = "v2" }
   }
   forward_to = [loki.write.host.receiver]
 }

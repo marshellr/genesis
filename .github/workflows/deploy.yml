@@ -46,6 +46,23 @@ jobs:
           find scripts -maxdepth 1 -type f -name '*.sh' -print0 | xargs -0 -r -n1 bash -n
           python3 -m unittest discover -s scripts/tests
 
+      - name: Verify authentication redaction with real non-root Alloy
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/alloy-redaction.zip"
+          binary="$RUNNER_TEMP/alloy-redaction"
+          curl --fail --silent --show-error --location --retry 2 --max-time 120 \
+            -o "$archive" https://github.com/grafana/alloy/releases/download/v1.22.0/alloy-linux-amd64.zip
+          printf '%s  %s\n' 62d177feb18c9b6ffd636c8273aa82a6afc75a507d096ff951749df23c3176f9 "$archive" | sha256sum -c -
+          python3 - "$archive" "$binary" <<'PY'
+          import shutil, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as archive, archive.open('alloy-linux-amd64') as source, open(sys.argv[2], 'wb') as target:
+              shutil.copyfileobj(source, target, 1024 * 1024)
+          PY
+          chmod 0755 "$binary"
+          python3 scripts/check-auth-log-redaction.py --binary "$binary"
+
       - name: Validate PHP syntax
         run: |
           set -euo pipefail
