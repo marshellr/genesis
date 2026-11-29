@@ -41,7 +41,7 @@ services:
       - no-new-privileges:true
 
   db:
-    image: mariadb:11.4@sha256:d1891ede5a559f1086f55053bb8cc1569b0298338c4d72d71725a7f74f6ba620
+    image: ghcr.io/marshellr/genesis-mariadb@sha256:147fc6b56538c07cf7b83c6867d2818a1193ed2dd769296281b9724aad4b2f16
     container_name: ${COMPOSE_PROJECT_NAME:-genesis}-db
     restart: unless-stopped
     command:

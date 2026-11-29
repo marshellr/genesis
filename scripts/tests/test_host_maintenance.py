@@ -18,7 +18,7 @@ class MaintenanceTests(unittest.TestCase):
             path = Path(directory) / ('a' * 64 + '.json')
             path.write_text(json.dumps({'Metadata': {'ImageID': image_id},
                                         'Results': [{'Vulnerabilities': None}, {}]}))
-            counts = module.report_counts(Path(directory), [{'Id': image_id}], now)
+            counts = module.report_counts(Path(directory), [{'Id': image_id}], datetime.now(timezone.utc))
         self.assertEqual(counts['images'], {image_id: 0})
 
     def test_replaced_images_cannot_inherit_a_good_scan(self):
