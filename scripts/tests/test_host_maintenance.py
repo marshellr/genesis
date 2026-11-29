@@ -11,6 +11,13 @@ spec.loader.exec_module(module)
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_observer_failure_does_not_certify_previous_good_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            area = Path(directory)
+            (area / 'observer.failed').write_text('unavailable')
+            with self.assertRaisesRegex(ValueError, 'image_observer_failed'):
+                module.report_counts(area, [], datetime.now(timezone.utc))
+
     def test_empty_scanner_sections_do_not_hide_valid_image_evidence(self):
         now = datetime.now(timezone.utc)
         image_id = 'sha256:' + 'a' * 64

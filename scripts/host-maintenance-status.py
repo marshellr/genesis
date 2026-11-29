@@ -68,6 +68,8 @@ def update_since(count, previous, now):
 
 
 def report_counts(directory, images, now):
+    if (directory / 'observer.failed').exists():
+        raise ValueError('image_observer_failed')
     values = {}
     for image in images:
         image_id = image['Id']
