@@ -144,6 +144,8 @@ services:
     restart: unless-stopped
     ports:
       - 127.0.0.1:${UPTIME_KUMA_PORT:-3001}:3001
+    extra_hosts:
+      - "${UPTIME_KUMA_LOCAL_HOST:-status.internal}:host-gateway"
     volumes:
       - uptime_kuma_data:/app/data
     networks:

@@ -124,6 +124,11 @@ http_code() {
   curl -LsS --connect-timeout 3 --max-time 10 -o /dev/null -w '%{http_code}' "$@" "https://$host$path" || true
 }
 
+comparison_probes_ready() {
+  local config="$PROJECT_ROOT/infra/local/kuma-comparison.json"
+  [[ ! -f "$config" ]] || python3 "$PROJECT_ROOT/scripts/check-kuma-coverage.py" --config "$config"
+}
+
 wait_for_endpoints() {
   local attempt
   local shellr_code
@@ -138,7 +143,7 @@ wait_for_endpoints() {
     grafana_code="$(http_code grafana.shellr.net /login --resolve grafana.shellr.net:443:127.0.0.1)"
 
 
-    if [[ "$shellr_code" == "200" && "$dma_code" == "200" && "$status_code" == "200" && "$grafana_code" == "401" ]] && check_extra_endpoints && python3 "$PROJECT_ROOT/scripts/check-public-routing.py" --rounds 3; then
+    if [[ "$shellr_code" == "200" && "$dma_code" == "200" && "$status_code" == "200" && "$grafana_code" == "401" ]] && check_extra_endpoints && comparison_probes_ready && python3 "$PROJECT_ROOT/scripts/check-public-routing.py" --rounds 3; then
       log "Endpunkte gesund: shellr=$shellr_code dma=$dma_code status=$status_code grafana=$grafana_code"
       return 0
     fi
