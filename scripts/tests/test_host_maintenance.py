@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -9,6 +11,16 @@ spec.loader.exec_module(module)
 
 
 class MaintenanceTests(unittest.TestCase):
+    def test_empty_scanner_sections_do_not_hide_valid_image_evidence(self):
+        now = datetime.now(timezone.utc)
+        image_id = 'sha256:' + 'a' * 64
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ('a' * 64 + '.json')
+            path.write_text(json.dumps({'Metadata': {'ImageID': image_id},
+                                        'Results': [{'Vulnerabilities': None}, {}]}))
+            counts = module.report_counts(Path(directory), [{'Id': image_id}], now)
+        self.assertEqual(counts['images'], {image_id: 0})
+
     def test_replaced_images_cannot_inherit_a_good_scan(self):
         now = datetime.now(timezone.utc)
         images = [{'Id': 'sha256:replacement', 'Created': (now - timedelta(days=70)).isoformat()}]

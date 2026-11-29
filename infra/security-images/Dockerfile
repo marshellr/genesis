@@ -18,12 +18,16 @@ COPY --from=gosu-build /out/gosu /usr/local/bin/gosu
 FROM ghcr.io/immich-app/immich-server:v3.4.2@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd AS image-server
 # Debian's security update preserves the existing library ABI (DSA-6618-1).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade libopenexr-3-1-30=3.2.12-1~deb13u1 \
+    && apt-get install -y --no-install-recommends --only-upgrade libopenexr-3-1-30=3.2.12-1~deb13u2 \
     && rm -rf /var/lib/apt/lists/* \
     && node -e 'require("/usr/src/app/server/node_modules/sharp")({create:{width:8,height:8,channels:3,background:"white"}}).resize(4).png().toBuffer().then(b=>{if(!b.length)process.exit(1)}).catch(()=>process.exit(1))'
 
 FROM ghcr.io/immich-app/immich-machine-learning:v3.4.2@sha256:739405742a79bd7447227c553bb62ed5491aa36acf00bc667af7f9c93b6fae91 AS image-ml
-RUN /usr/local/bin/pip --python /opt/venv/bin/python install --no-cache-dir --no-deps --upgrade anyio==4.14.2 certifi==2026.10.19 \
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' > /tmp/pip-security.txt \
+    && /usr/local/bin/python -m pip install --no-cache-dir --no-deps --require-hashes -r /tmp/pip-security.txt \
+    && rm /tmp/pip-security.txt \
+    && /usr/local/bin/python -c 'import pip._vendor.certifi as c; assert c.__version__ == "2026.10.23"' \
+    && /usr/local/bin/pip --python /opt/venv/bin/python install --no-cache-dir --no-deps --upgrade anyio==4.14.2 certifi==2026.10.19 \
     && /opt/venv/bin/python -c 'import importlib.metadata as m; import immich_ml.main; assert m.version("anyio")=="4.14.2"; assert m.version("certifi")=="2026.10.19"'
 
 FROM louislam/uptime-kuma:2.5.12-slim@sha256:f2a9bc853deb2a6f37df229649f96d62efc3cb24e38b08eee79234f76613d063 AS kuma-source

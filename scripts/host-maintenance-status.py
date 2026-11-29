@@ -81,7 +81,7 @@ def report_counts(directory, images, now):
         meta = report.get('Metadata', {})
         if meta.get('ImageID') != image_id and not set(meta.get('RepoDigests', [])) & set(image.get('RepoDigests', [])):
             raise ValueError('image_report_mismatch')
-        values[image_id] = sum(v.get('Severity') == 'CRITICAL' and bool(v.get('FixedVersion')) for result in report['Results'] for v in result.get('Vulnerabilities', []))
+        values[image_id] = sum(v.get('Severity') == 'CRITICAL' and bool(v.get('FixedVersion')) for result in report['Results'] for v in (result.get('Vulnerabilities') or []))
     return {'checked_at': now.isoformat(), 'images': values}
 
 
