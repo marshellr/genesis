@@ -13,6 +13,7 @@ ENV PHP_INI_DIR=/usr/local/etc/php \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends apache2 apache2-utils ca-certificates \
        libargon2-1 libcurl4t64 libonig5 libreadline8t64 libsqlite3-0 libssl3t64 libxml2 libsodium23 zlib1g \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apache2)" ge 2.4.72-1~deb13u1 \
     && rm -rf /var/lib/apt/lists/* /etc/apache2
 
 COPY --from=build /usr/local/bin/php /usr/local/bin/php

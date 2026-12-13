@@ -37,10 +37,15 @@ RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags='-s -w' -o /out/
 
 FROM kuma-source AS uptime-kuma
 WORKDIR /app
-# Keep the existing native SQLite binary and application; update only these three
-# audited JavaScript dependencies. No dependency lifecycle scripts are executed.
+# Preserve the application's native SQLite binary and skip dependency lifecycle scripts.
 RUN npm pkg set dependencies.jsonata=2.2.1 dependencies.protobufjs=7.5.5 dependencies.tar=7.5.19 overrides.tar=7.5.19 \
+       dependencies.mongodb=7.8.0 overrides.cross-spawn=7.1.2 \
     && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
+    && bundled_spawn="$(npm root -g)/npm/node_modules/cross-spawn" \
+    && test -f "$bundled_spawn/package.json" \
+    && rm -rf "$bundled_spawn" \
+    && cp -a /app/node_modules/cross-spawn "$bundled_spawn" \
+    && npm --version \
     && rm -rf /root/.npm \
     && node -e 'const db=new (require("@louislam/sqlite3").Database)(":memory:");db.close()'
 COPY --from=kuma-health-build /out/healthcheck /app/extra/healthcheck

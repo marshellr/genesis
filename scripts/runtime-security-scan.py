@@ -142,7 +142,11 @@ def main():
         spec = importlib.util.spec_from_file_location('policy', root / 'scripts/check-vulnerability-policy.py')
         policy = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(policy)
-        exceptions = policy.load_policy(root / 'infra/security/trivy-ignore.yaml', root / 'infra/security/cve-reviews.json')
+        exceptions = policy.load_policy(
+            root / 'infra/security/trivy-ignore.yaml',
+            root / 'infra/security/cve-reviews.json',
+            observe_expired=True,
+        )
         deadline, updated_db, scan_times = monotonic() + 240, False, []
         for image_id, image in sorted(images.items()):
             key = image_id.removeprefix('sha256:')

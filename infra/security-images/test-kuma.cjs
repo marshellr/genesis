@@ -24,5 +24,17 @@ const requireApp = createRequire('/app/package.json');
   assert.equal(requireApp('jsonata/package.json').version, '2.2.1');
   assert.equal(requireApp('protobufjs/package.json').version, '7.5.5');
   assert.equal(requireApp('tar/package.json').version, '7.5.19');
-  console.log('Patched JSONata, protobuf and tar APIs verified using synthetic data');
+  assert.equal(requireApp('mongodb/package.json').version, '7.8.0');
+  const { MongoClient } = requireApp('mongodb');
+  const mongo = new MongoClient('mongodb://127.0.0.1:27017');
+  assert.equal(typeof mongo.db('probe').command, 'function');
+  await mongo.close();
+  const requireNpm = createRequire('/usr/local/lib/node_modules/npm/package.json');
+  for (const resolve of [requireApp, requireNpm]) {
+    assert.equal(resolve('cross-spawn/package.json').version, '7.1.2');
+    const result = resolve('cross-spawn').sync(process.execPath, ['-e', 'process.stdout.write("ok")'], { encoding: 'utf8' });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, 'ok');
+  }
+  console.log('Patched JavaScript dependencies verified using synthetic data');
 })().catch(() => { console.error('Patched dependency compatibility failed'); process.exitCode = 1; });
