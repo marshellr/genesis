@@ -139,7 +139,7 @@ services:
       - no-new-privileges:true
 
   uptime-kuma:
-    image: ghcr.io/marshellr/genesis-uptime-kuma@sha256:9ba2d8a0da387c56fbe3af69e364c1b4657f18fad63a6bfdd89e5e3fc2c60ef6
+    image: ghcr.io/marshellr/genesis-uptime-kuma@sha256:958cb1916d22c0ca25e068b439722e4b1b3cc4e8f85da6762f4b164b8fca3e26
     container_name: ${COMPOSE_PROJECT_NAME:-genesis}-uptime-kuma
     restart: unless-stopped
     ports:
