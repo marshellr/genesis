@@ -4,7 +4,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libcurl4-openssl-dev libxml2-dev \
     && docker-php-ext-install mysqli curl dom
 
-FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 ENV PHP_INI_DIR=/usr/local/etc/php \
     APACHE_CONFDIR=/etc/apache2 \
