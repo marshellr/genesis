@@ -1,4 +1,4 @@
-FROM php:8.3.37-apache-trixie@sha256:0d91a3b2c8d2c0510c8b4911ba660f145a0ea2ce1938f548cd7899e4d1cf7c2f AS build
+FROM php:8.6.1-apache-trixie@sha256:2d32fba858407e43fb6693f2c90054dede2f4277c74380910c4482f4091491ac AS build
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libcurl4-openssl-dev libxml2-dev \
