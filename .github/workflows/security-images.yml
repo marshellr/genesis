@@ -26,7 +26,7 @@ jobs:
       matrix:
         component: [mariadb, uptime-kuma, postgres17, postgres14, image-server, image-ml]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6
