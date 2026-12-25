@@ -14,6 +14,9 @@ HOST_HEADER="${DEPLOY_HOST_HEADER:-shellr.net}"
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 BACKUP_DIR="$BACKUP_ROOT/${TIMESTAMP}-${RELEASE_SHA:0:12}"
 LOCK_DIR="$RUNTIME_DIR/deploy.lock"
+MONITORING_DIR="$ROOT_DIR/infra/monitoring"
+MONITORING_COMPOSE="$MONITORING_DIR/docker-compose.monitoring.yml"
+PROMETHEUS_ROLLBACK_ARCHIVE="$BACKUP_DIR/prometheus-tsdb.tar"
 LOGROTATE_SOURCE="$ROOT_DIR/infra/monitoring/logrotate/uptime-kuma.conf"
 LOGROTATE_TARGET="/etc/logrotate.d/genesis-uptime-kuma"
 SYSTEMD_SOURCE_DIR="$ROOT_DIR/infra/systemd"
@@ -45,6 +48,9 @@ PLATFORM_CONFIG_FILES=(
 BACKUP_ITEMS=(app dma docs scripts .github infra/nginx/nginx.conf infra/nginx/conf.d infra/nginx/snippets infra/nginx/static infra/compose/docker-compose.yml infra/compose/.env infra/compose/.env.example infra/monitoring infra/logging infra/backup/cron infra/systemd infra/security)
 PLATFORM_CONFIG_CHANGED=0
 NGINX_CONFIG_CHANGED=0
+LOCK_HELD=0
+PROMETHEUS_UPGRADE=0
+PROMETHEUS_MAY_HAVE_STARTED=0
 
 log() {
   printf '[deploy] %s\n' "$*"
@@ -64,7 +70,9 @@ require_command() {
 }
 
 cleanup() {
-  rm -rf "$LOCK_DIR"
+  if (( LOCK_HELD )); then
+    rmdir "$LOCK_DIR"
+  fi
 }
 
 backup_item() {
@@ -195,13 +203,99 @@ install_systemd_units() {
   sudo systemctl enable --now genesis-weekly-maintenance.timer >/dev/null
 }
 
+monitoring_compose() {
+  docker compose --env-file "$MONITORING_DIR/.env" -f "$MONITORING_COMPOSE" "$@"
+}
+
+prepare_prometheus_upgrade() {
+  local incoming="$RELEASE_DIR/infra/monitoring/docker-compose.monitoring.yml"
+  local container
+  [[ -f "$incoming" ]] || return 0
+  PREVIOUS_PROMETHEUS_IMAGE=$(monitoring_compose config --images prometheus) || return 1
+  TARGET_PROMETHEUS_IMAGE=$(docker compose --env-file "$MONITORING_DIR/.env" -f "$incoming" config --images prometheus) || return 1
+  [[ "$PREVIOUS_PROMETHEUS_IMAGE" != "$TARGET_PROMETHEUS_IMAGE" ]] || return 0
+
+  container=$(monitoring_compose ps -q prometheus) || return 1
+  [[ -n "$container" ]] || return 1
+  [[ "$(docker inspect --format '{{.Config.Image}}' "$container")" == "$PREVIOUS_PROMETHEUS_IMAGE" ]] || return 1
+  PROMETHEUS_VOLUME=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/prometheus") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$container") || return 1
+  [[ "$PROMETHEUS_VOLUME" =~ ^[[:alnum:]][[:alnum:]_.-]+$ ]] || return 1
+  docker image inspect "$PREVIOUS_PROMETHEUS_IMAGE" >/dev/null || return 1
+  docker pull "$TARGET_PROMETHEUS_IMAGE" || return 1
+  PROMETHEUS_UPGRADE=1
+}
+
+prometheus_storage() {
+  docker run --rm -i --network none --read-only --user 0:0 --security-opt no-new-privileges \
+    --mount "type=volume,source=$PROMETHEUS_VOLUME,target=/prometheus" \
+    --entrypoint /bin/sh "$PREVIOUS_PROMETHEUS_IMAGE" "$@"
+}
+
+snapshot_prometheus() {
+  log "Stopping Prometheus to back up its TSDB before replacing the image"
+  monitoring_compose stop --timeout 30 prometheus || return 1
+  if (umask 077; prometheus_storage -ec 'test -d /prometheus/data; exec tar -C /prometheus -cf - data' > "$PROMETHEUS_ROLLBACK_ARCHIVE") \
+    && test -s "$PROMETHEUS_ROLLBACK_ARCHIVE" && tar -tf "$PROMETHEUS_ROLLBACK_ARCHIVE" >/dev/null; then
+    return 0
+  fi
+  log "Prometheus backup failed before the new image could start"
+  return 1
+}
+
+restore_prometheus_data() {
+  (( PROMETHEUS_MAY_HAVE_STARTED == 1 )) || return 0
+  monitoring_compose stop --timeout 30 prometheus || return 1
+  log "Restoring the Prometheus TSDB from before the image change"
+  prometheus_storage -ec '
+    stage=$(mktemp -d /prometheus/.genesis-rollback.XXXXXXXX)
+    tar -C "$stage" -xpf -
+    test -d "$stage/data"
+    if test -e /prometheus/data; then
+      mv /prometheus/data "$stage/failed-data"
+    fi
+    if ! mv "$stage/data" /prometheus/data; then
+      if test -e "$stage/failed-data"; then mv "$stage/failed-data" /prometheus/data; fi
+      exit 1
+    fi
+    printf "Prometheus recovery directory: %s\n" "$stage"
+  ' < "$PROMETHEUS_ROLLBACK_ARCHIVE" || return 1
+  PROMETHEUS_MAY_HAVE_STARTED=0
+}
+
+verify_prometheus() {
+  local expected="$1" container running_id expected_id result attempt started
+  container=$(monitoring_compose ps -q prometheus) || return 1
+  [[ -n "$container" ]] || return 1
+  running_id=$(docker inspect --format '{{.Image}}' "$container") || return 1
+  expected_id=$(docker image inspect --format '{{.Id}}' "$expected") || return 1
+  [[ -n "$expected_id" && "$running_id" == "$expected_id" ]] || return 1
+  started=$(date +%s) || return 1
+  for ((attempt=0; attempt<12; attempt++)); do
+    if monitoring_compose exec -T prometheus wget -qO /dev/null http://127.0.0.1:9090/-/ready \
+      && result=$(monitoring_compose exec -T prometheus wget -qO- 'http://127.0.0.1:9090/api/v1/query?query=timestamp%28up%7Bjob%3D%22prometheus%22%7D%20%3D%3D%201%29') \
+      && jq -e --argjson started "$started" '.status == "success" and any(.data.result[]; (.value[1] | tonumber) >= $started)' <<< "$result" >/dev/null; then
+      return 0
+    fi
+    sleep 5
+  done
+  return 1
+}
+
 restart_platform_services() {
   (( PLATFORM_CONFIG_CHANGED == 1 )) || return 0
 
   log "Applying monitoring and logging configuration changes"
-  docker compose --env-file "$ROOT_DIR/infra/monitoring/.env" -f "$ROOT_DIR/infra/monitoring/docker-compose.monitoring.yml" config >/dev/null || return 1
-  docker compose --env-file "$ROOT_DIR/infra/monitoring/.env" -f "$ROOT_DIR/infra/monitoring/docker-compose.monitoring.yml" restart prometheus grafana || return 1
-  docker compose --env-file "$ROOT_DIR/infra/monitoring/.env" -f "$ROOT_DIR/infra/monitoring/docker-compose.monitoring.yml" up -d --no-build --remove-orphans --wait || return 1
+  monitoring_compose config >/dev/null || return 1
+  if (( PROMETHEUS_UPGRADE )); then
+    snapshot_prometheus || return 1
+    PROMETHEUS_MAY_HAVE_STARTED=1
+  else
+    monitoring_compose restart prometheus grafana || return 1
+  fi
+  monitoring_compose up -d --no-build --remove-orphans --wait --wait-timeout 180 || return 1
+  if (( PROMETHEUS_UPGRADE )); then
+    verify_prometheus "$TARGET_PROMETHEUS_IMAGE" || return 1
+  fi
 
   docker compose --env-file "$ROOT_DIR/infra/logging/.env" -f "$ROOT_DIR/infra/logging/docker-compose.logging.yml" config >/dev/null || return 1
   docker compose --env-file "$ROOT_DIR/infra/logging/.env" -f "$ROOT_DIR/infra/logging/docker-compose.logging.yml" up -d --no-build --remove-orphans --wait loki alloy || return 1
@@ -297,10 +391,16 @@ prune_release_backups() {
 rollback() {
   log "Starting rollback to previous release state."
 
-  local item
+  local item verify_previous_prometheus="$PROMETHEUS_UPGRADE"
+  restore_prometheus_data || return 1
+  PROMETHEUS_UPGRADE=0
   for item in "${BACKUP_ITEMS[@]}"; do
     restore_item "$item" || return 1
   done
+  if (( verify_previous_prometheus )); then
+    monitoring_compose up -d --no-deps --no-build --wait --wait-timeout 180 prometheus || return 1
+    verify_prometheus "$PREVIOUS_PROMETHEUS_IMAGE" || return 1
+  fi
   if [[ "$INSTALL_HOST_INTEGRATION" == 1 ]]; then
     install_cron_jobs || return 1
     install_logrotate_config || return 1
@@ -341,6 +441,8 @@ require_command install
 require_command sed
 require_command cmp
 require_command rsync
+require_command jq
+require_command tar
 if [[ "$INSTALL_HOST_INTEGRATION" == 1 ]]; then
   require_command sudo
   require_command systemctl
@@ -369,6 +471,7 @@ mkdir -p "$RUNTIME_DIR" "$BACKUP_ROOT"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   fail "Another deployment appears to be running."
 fi
+LOCK_HELD=1
 
 PREVIOUS_IMAGE_TAG="$(awk -F= '/^APP_IMAGE_TAG=/{print $2}' "$ENV_FILE" | tail -n1)"
 PREVIOUS_IMAGE_REPOSITORY="$(awk -F= '/^APP_IMAGE_REPOSITORY=/{print $2}' "$ENV_FILE" | tail -n1)"
@@ -387,6 +490,7 @@ log "Creating backup in $BACKUP_DIR"
 for item in "${BACKUP_ITEMS[@]}"; do
   backup_item "$item"
 done
+prepare_prometheus_upgrade || fail "Prometheus upgrade preflight failed. The running image and data were preserved."
 
 case "$EMERGENCY_HOST_BUILD" in
   0)
@@ -432,13 +536,13 @@ if [[ "$EMERGENCY_HOST_BUILD" == 1 ]]; then
 fi
 
 log "Starting updated services"
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-build --wait db app dma
 nginx_recreate=()
 if (( NGINX_CONFIG_CHANGED == 1 )); then
   # nginx.conf is a file bind mount. Recreate nginx to pick up the new inode.
   nginx_recreate=(--force-recreate)
 fi
-if ! { [[ "$EMERGENCY_HOST_BUILD" == 1 ]] || check_step "scanned runtime image digests" python3 "$ROOT_DIR/scripts/release-images.py" verify "$ROOT_DIR/infra/security/release-images.json" "$RELEASE_SHA" --sudo-docker; } \
+if ! check_step "core services startup" docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-build --wait db app dma \
+  || ! { [[ "$EMERGENCY_HOST_BUILD" == 1 ]] || check_step "scanned runtime image digests" python3 "$ROOT_DIR/scripts/release-images.py" verify "$ROOT_DIR/infra/security/release-images.json" "$RELEASE_SHA" --sudo-docker; } \
   || ! check_step "nginx startup" docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --no-deps --no-build --wait "${nginx_recreate[@]}" nginx \
   || ! check_step "nginx config test" docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T nginx nginx -t \
   || ! check_step "nginx reload" docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T nginx nginx -s reload \

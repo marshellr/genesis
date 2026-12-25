@@ -70,6 +70,44 @@ if restart_platform_services; then exit 23; fi
         self.assertEqual(result.returncode, 0)
         self.assertNotIn(b"unexpected-reload", result.stdout)
 
+    def test_prometheus_tsdb_snapshot_restores_data_written_before_the_upgrade(self):
+        source = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
+        functions = source.split("trap cleanup EXIT", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / "data"
+            data.mkdir()
+            (data / "wal").write_text("previous")
+            script = functions + r'''
+PROMETHEUS_ROLLBACK_ARCHIVE="$TEST_VOLUME/snapshot.tar"
+monitoring_compose() { [[ "$*" == 'stop --timeout 30 prometheus' ]]; }
+prometheus_storage() { bash "$1" "${2//\/prometheus/$TEST_VOLUME}"; }
+snapshot_prometheus
+printf candidate > "$TEST_VOLUME/data/wal"
+PROMETHEUS_MAY_HAVE_STARTED=1
+restore_prometheus_data
+[[ "$PROMETHEUS_MAY_HAVE_STARTED" == 0 ]]
+'''
+            result = subprocess.run(["bash", "-c", script], capture_output=True,
+                                    env={**os.environ, "TEST_VOLUME": directory})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((data / "wal").read_text(), "previous")
+            failed = list(Path(directory).glob(".genesis-rollback.*/failed-data/wal"))
+            self.assertEqual([path.read_text() for path in failed], ["candidate"])
+
+    def test_prometheus_candidate_cannot_start_if_snapshot_fails(self):
+        source = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
+        functions = source.split("trap cleanup EXIT", 1)[0]
+        script = functions + '''
+PLATFORM_CONFIG_CHANGED=1
+PROMETHEUS_UPGRADE=1
+monitoring_compose() { [[ "$*" == config ]]; }
+snapshot_prometheus() { return 1; }
+if restart_platform_services; then exit 23; fi
+[[ "$PROMETHEUS_MAY_HAVE_STARTED" == 0 ]]
+'''
+        result = subprocess.run(["bash", "-c", script], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def run_rollback(self, result):
         source = (Path(__file__).resolve().parents[1] / "deploy.sh").read_text()
         functions = source.split("trap cleanup EXIT", 1)[0]

@@ -1,0 +1,173 @@
+name: Test and deploy Prometheus updates
+
+on:
+  schedule:
+    - cron: '21 2 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/prometheus-update.yml
+      - scripts/check-prometheus-update.py
+      - scripts/deploy.sh
+      - scripts/tests/test_prometheus_update.py
+      - scripts/tests/test_monitoring_rollback.py
+  workflow_run:
+    workflows: [Build and Publish Release]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: prometheus-updates
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: >-
+      github.repository == 'marshellr/genesis' &&
+      (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.candidate.outputs.pr }}
+      head: ${{ steps.candidate.outputs.head }}
+      base: ${{ steps.candidate.outputs.base }}
+      image: ${{ steps.candidate.outputs.image }}
+
+    steps:
+      - name: Checkout source for read-only tests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
+          persist-credentials: false
+
+      - name: Test release and rollback logic
+        run: |
+          bash -n scripts/deploy.sh
+          python3 -m unittest discover -s scripts/tests -p 'test_prometheus_update.py'
+          python3 -m unittest discover -s scripts/tests -p 'test_monitoring_rollback.py'
+
+      - name: Verify the Dependabot PR changes only Prometheus
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=$GITHUB_REPOSITORY
+          manifest=infra/monitoring/docker-compose.monitoring.yml
+          pr=$(gh api "repos/$repo/pulls?state=open&base=main&per_page=100" --paginate | jq -s -c --arg repo "$repo" '
+            flatten | map(select(.user.login == "dependabot[bot]" and .head.repo.full_name == $repo and
+              (.head.ref | startswith("dependabot/docker_compose/infra/monitoring/prom/prometheus-")) and
+              .draft == false)) | first // empty')
+          if [[ -z "$pr" ]]; then
+            echo 'No open Prometheus version update from Dependabot.'
+            exit 0
+          fi
+          number=$(jq -er '.number | numbers' <<< "$pr")
+          head=$(jq -er '.head.sha | select(test("^[0-9a-f]{40}$"))' <<< "$pr")
+          base=$(git rev-parse HEAD)
+          gh api "repos/$repo/pulls/$number/files?per_page=100" --paginate | jq -s -e --arg manifest "$manifest" '
+            flatten | length == 1 and .[0].filename == $manifest and .[0].status == "modified" and
+            .[0].additions == 1 and .[0].deletions == 1' > /dev/null
+          gh api "repos/$repo/contents/$manifest?ref=$head" --jq '.content' | base64 -d > "$RUNNER_TEMP/prometheus-candidate.yml"
+          image=$(python3 scripts/check-prometheus-update.py "$manifest" "$RUNNER_TEMP/prometheus-candidate.yml")
+          if gh api "repos/$repo/commits?sha=main&path=$manifest&per_page=50" | jq -e --arg image "$image" '
+            any(.[]; .commit.message == ("Revert failed Prometheus image " + $image))' >/dev/null; then
+            echo 'This image was reverted after a previous release failure.'
+            exit 0
+          fi
+          printf 'pr=%s\nhead=%s\nbase=%s\nimage=%s\n' "$number" "$head" "$base" "$image" >> "$GITHUB_OUTPUT"
+
+      - name: Check Compose, configuration and a live self-scrape
+        if: steps.candidate.outputs.pr != ''
+        env:
+          IMAGE: ${{ steps.candidate.outputs.image }}
+        run: |
+          set -euo pipefail
+          monitoring=infra/monitoring
+          docker compose --env-file "$monitoring/.env.example" -f "$RUNNER_TEMP/prometheus-candidate.yml" config --quiet
+          config="$RUNNER_TEMP/prometheus-config"
+          mkdir -p "$config/secrets"
+          cp "$monitoring/prometheus/prometheus.yml" "$config/prometheus.yml"
+          printf 'synthetic-smoke-test\n' > "$config/secrets/uptime-kuma-password"
+          docker pull "$IMAGE"
+          sandbox=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges
+            --mount "type=bind,source=$config,target=/etc/prometheus,readonly")
+          docker run --rm "${sandbox[@]}" --entrypoint /bin/promtool "$IMAGE" check config /etc/prometheus/prometheus.yml
+          container=$(docker run --detach "${sandbox[@]}" --add-host prometheus:127.0.0.1 \
+            --tmpfs /prometheus:rw,mode=1777,size=256m --entrypoint /bin/prometheus "$IMAGE" \
+            --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus/data)
+          trap 'docker logs --tail 25 "$container"; docker rm -f "$container" >/dev/null' EXIT
+          for attempt in {1..18}; do
+            if docker exec "$container" wget -qO /dev/null http://127.0.0.1:9090/-/ready \
+              && docker exec "$container" wget -qO- 'http://127.0.0.1:9090/api/v1/query?query=up%7Bjob%3D%22prometheus%22%7D' \
+                | jq -e '.status == "success" and any(.data.result[]; .value[1] == "1")' >/dev/null; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'Prometheus did not become ready and scrape itself.' >&2
+          exit 1
+
+  merge:
+    needs: test
+    if: github.event_name != 'pull_request' && needs.test.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: read
+
+    steps:
+      - name: Merge the exact tested head and dispatch the protected release checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.test.outputs.pr }}
+          HEAD: ${{ needs.test.outputs.head }}
+          BASE: ${{ needs.test.outputs.base }}
+          IMAGE: ${{ needs.test.outputs.image }}
+        run: |
+          set -euo pipefail
+          repo=$GITHUB_REPOSITORY
+          [[ "$PR" =~ ^[0-9]+$ && "$HEAD" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" == "$BASE" ]]
+          release_state=$(gh api "repos/$repo/actions/workflows/deploy.yml/runs?branch=main&head_sha=$BASE&per_page=1" \
+            --jq '.workflow_runs[0].conclusion // "pending"')
+          if [[ "$release_state" != success ]]; then
+            echo "::notice::The release workflow at the current main commit is $release_state. Keeping the tested PR open."
+            exit 0
+          fi
+          gh api "repos/$repo/pulls/$PR" | jq -e --arg head "$HEAD" --arg base "$BASE" --arg repo "$repo" '
+            .state == "open" and .draft == false and .user.login == "dependabot[bot]" and
+            .head.repo.full_name == $repo and .head.sha == $head and .base.sha == $base and .base.ref == "main"' >/dev/null
+          result=$(gh api "repos/$repo/pulls/$PR/merge" --method PUT -f sha="$HEAD" -f merge_method=squash)
+          merged=$(jq -er 'select(.merged == true) | .sha | select(test("^[0-9a-f]{40}$"))' <<< "$result")
+          [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" == "$merged" ]]
+          # A merge performed with GITHUB_TOKEN does not fire the push workflow.
+          dispatch_url="repos/$repo/actions/workflows/deploy.yml/dispatches"
+          run=$(gh api "$dispatch_url" --method POST -f ref=main -F return_run_details=true \
+            -H 'X-GitHub-Api-Version: 2026-03-10' --jq '.workflow_run_id')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          GH_REPO=$repo gh run watch "$run" --interval 15 || true
+          conclusion=$(gh api "repos/$repo/actions/runs/$run" | jq -er --arg sha "$merged" '
+            select(.head_sha == $sha and .status == "completed") | .conclusion')
+          if [[ "$conclusion" == success ]]; then
+            exit 0
+          fi
+
+          # Restore only our own manifest change. A newer main commit needs its own release decision.
+          [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" == "$merged" ]]
+          path="repos/$repo/contents/infra/monitoring/docker-compose.monitoring.yml"
+          current=$(gh api "$path?ref=$merged" --jq '.sha')
+          previous=$(gh api "$path?ref=$BASE" --jq '.content | gsub("\n"; "")')
+          gh api "$path" --method PUT -f branch=main -f sha="$current" -f content="$previous" \
+            -f message="Revert failed Prometheus image $IMAGE" --jq '.commit.html_url'
+          gh workflow run deploy.yml --repo "$repo" --ref main
+          echo "::error::Release $run failed. Restored the previous Prometheus manifest."
+          exit 1
