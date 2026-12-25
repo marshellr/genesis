@@ -37,6 +37,7 @@ jobs:
       pr: ${{ steps.candidate.outputs.pr }}
       head: ${{ steps.candidate.outputs.head }}
       base: ${{ steps.candidate.outputs.base }}
+      tree: ${{ steps.candidate.outputs.tree }}
       image: ${{ steps.candidate.outputs.image }}
 
     steps:
@@ -45,6 +46,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.sha || 'main' }}
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Test release and rollback logic
         run: |
@@ -74,14 +76,17 @@ jobs:
           gh api "repos/$repo/pulls/$number/files?per_page=100" --paginate | jq -s -e --arg manifest "$manifest" '
             flatten | length == 1 and .[0].filename == $manifest and .[0].status == "modified" and
             .[0].additions == 1 and .[0].deletions == 1' > /dev/null
-          gh api "repos/$repo/contents/$manifest?ref=$head" --jq '.content' | base64 -d > "$RUNNER_TEMP/prometheus-candidate.yml"
+          git cat-file -e "$head^{commit}" 2>/dev/null || git fetch --no-tags origin "$head"
+          tree=$(git merge-tree --write-tree "$base" "$head")
+          [[ "$tree" =~ ^[0-9a-f]{40}$ && "$(git diff --name-only "$base" "$tree")" == "$manifest" ]]
+          git show "$tree:$manifest" > "$RUNNER_TEMP/prometheus-candidate.yml"
           image=$(python3 scripts/check-prometheus-update.py "$manifest" "$RUNNER_TEMP/prometheus-candidate.yml")
           if gh api "repos/$repo/commits?sha=main&path=$manifest&per_page=50" | jq -e --arg image "$image" '
             any(.[]; .commit.message == ("Revert failed Prometheus image " + $image))' >/dev/null; then
             echo 'This image was reverted after a previous release failure.'
             exit 0
           fi
-          printf 'pr=%s\nhead=%s\nbase=%s\nimage=%s\n' "$number" "$head" "$base" "$image" >> "$GITHUB_OUTPUT"
+          printf 'pr=%s\nhead=%s\nbase=%s\ntree=%s\nimage=%s\n' "$number" "$head" "$base" "$tree" "$image" >> "$GITHUB_OUTPUT"
 
       - name: Check Compose, configuration and a live self-scrape
         if: steps.candidate.outputs.pr != ''
@@ -131,11 +136,12 @@ jobs:
           PR: ${{ needs.test.outputs.pr }}
           HEAD: ${{ needs.test.outputs.head }}
           BASE: ${{ needs.test.outputs.base }}
+          TREE: ${{ needs.test.outputs.tree }}
           IMAGE: ${{ needs.test.outputs.image }}
         run: |
           set -euo pipefail
           repo=$GITHUB_REPOSITORY
-          [[ "$PR" =~ ^[0-9]+$ && "$HEAD" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PR" =~ ^[0-9]+$ && "$HEAD" =~ ^[0-9a-f]{40}$ && "$BASE" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]]
           [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" == "$BASE" ]]
           release_state=$(gh api "repos/$repo/actions/workflows/deploy.yml/runs?branch=main&head_sha=$BASE&per_page=1" \
             --jq '.workflow_runs[0].conclusion // "pending"')
@@ -143,11 +149,17 @@ jobs:
             echo "::notice::The release workflow at the current main commit is $release_state. Keeping the tested PR open."
             exit 0
           fi
-          gh api "repos/$repo/pulls/$PR" | jq -e --arg head "$HEAD" --arg base "$BASE" --arg repo "$repo" '
+          gh api "repos/$repo/pulls/$PR" | jq -e --arg head "$HEAD" --arg repo "$repo" '
             .state == "open" and .draft == false and .user.login == "dependabot[bot]" and
-            .head.repo.full_name == $repo and .head.sha == $head and .base.sha == $base and .base.ref == "main"' >/dev/null
+            .head.repo.full_name == $repo and .head.sha == $head and .base.ref == "main"' >/dev/null
+          [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" == "$BASE" ]]
           result=$(gh api "repos/$repo/pulls/$PR/merge" --method PUT -f sha="$HEAD" -f merge_method=squash)
           merged=$(jq -er 'select(.merged == true) | .sha | select(test("^[0-9a-f]{40}$"))' <<< "$result")
+          gh api "repos/$repo/git/commits/$merged" | jq -e --arg tree "$TREE" --arg base "$BASE" '
+            .tree.sha == $tree and (.parents | map(.sha)) == [$base]' >/dev/null || {
+              echo '::error::The merged commit does not match the tested tree and parent.'
+              exit 1
+            }
           [[ "$(gh api "repos/$repo/git/ref/heads/main" --jq '.object.sha')" == "$merged" ]]
           # A merge performed with GITHUB_TOKEN does not fire the push workflow.
           dispatch_url="repos/$repo/actions/workflows/deploy.yml/dispatches"
