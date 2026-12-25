@@ -2,7 +2,7 @@ name: genesis-monitoring
 
 services:
   prometheus:
-    image: prom/prometheus:v3.13.5@sha256:aafa9d694e6a883c02db516d9f6e5b84e14195f49a2a6456a4cca815edda72b9
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     container_name: ${COMPOSE_PROJECT_NAME:-genesis}-prometheus
     restart: unless-stopped
     command:
