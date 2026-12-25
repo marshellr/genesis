@@ -2,7 +2,7 @@ FROM php:8.3.37-apache-trixie@sha256:0d91a3b2c8d2c0510c8b4911ba660f145a0ea2ce193
 
 RUN docker-php-ext-install pdo_mysql
 
-FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 ENV PHP_INI_DIR=/usr/local/etc/php \
     APACHE_CONFDIR=/etc/apache2 \
